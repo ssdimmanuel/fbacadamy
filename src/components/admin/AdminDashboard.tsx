@@ -9,6 +9,12 @@ import {
 } from "lucide-react";
 import type { Batch, Coach, DashboardSummary, Student } from "@/lib/types";
 import { formatINR } from "@/lib/format";
+import {
+  apiGetBatches,
+  apiGetCoaches,
+  apiGetDashboard,
+  apiGetStudents,
+} from "@/lib/api";
 import { EnrollmentsTab } from "./EnrollmentsTab";
 import { BatchesTab } from "./BatchesTab";
 import { PaymentsTab } from "./PaymentsTab";
@@ -27,24 +33,17 @@ export function AdminDashboard() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, studRes, batchRes, coachRes] = await Promise.all([
-        fetch("/api/dashboard", { cache: "no-store" }),
-        fetch("/api/students", { cache: "no-store" }),
-        fetch("/api/batches", { cache: "no-store" }),
-        fetch("/api/coaches", { cache: "no-store" }),
-      ]);
-
       const [dashData, studData, batchData, coachData] = await Promise.all([
-        dashRes.json(),
-        studRes.json(),
-        batchRes.json(),
-        coachRes.json(),
+        apiGetDashboard(),
+        apiGetStudents(),
+        apiGetBatches(),
+        apiGetCoaches(),
       ]);
 
       setSummary(dashData);
-      setStudents(studData.students ?? []);
-      setBatches(batchData.batches ?? []);
-      setCoaches(coachData.coaches ?? []);
+      setStudents(studData);
+      setBatches(batchData);
+      setCoaches(coachData);
     } finally {
       setLoading(false);
     }

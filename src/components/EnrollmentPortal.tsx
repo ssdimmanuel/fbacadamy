@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { Batch, Student } from "@/lib/types";
 import { formatINR } from "@/lib/format";
+import { apiCreateStudent, apiGetBatches } from "@/lib/api";
 
 interface EnrollmentFormState {
   student_name: string;
@@ -57,9 +58,7 @@ export function EnrollmentPortal() {
   async function loadBatches() {
     try {
       setLoadingBatches(true);
-      const res = await fetch("/api/batches", { cache: "no-store" });
-      const data = await res.json();
-      const loaded: Batch[] = data.batches ?? [];
+      const loaded = await apiGetBatches();
       setBatches(loaded);
       if (loaded.length > 0 && !form.batch_id) {
         const firstOpen = loaded.find((b) => b.status !== "Closed") ?? loaded[0];
@@ -99,26 +98,20 @@ export function EnrollmentPortal() {
     setSubmitting(true);
 
     try {
-      const res = await fetch("/api/students", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          batch_id: Number(form.batch_id),
-        }),
+      const data = await apiCreateStudent({
+        ...form,
+        batch_id: Number(form.batch_id),
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Failed to submit enrollment.");
-        return;
-      }
 
       setSubmittedStudent(data.student);
       setWasWaitlisted(Boolean(data.waitlisted));
       await loadBatches();
-    } catch {
-      setError("Network error while submitting enrollment. Please try again.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Network error while submitting enrollment. Please try again."
+      );
     } finally {
       setSubmitting(false);
     }

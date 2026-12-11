@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { Batch, EnrollmentStatus, Student } from "@/lib/types";
 import { formatINR } from "@/lib/format";
+import { apiDeleteStudent, apiUpdateStudent } from "@/lib/api";
 
 interface EnrollmentsTabProps {
   students: Student[];
@@ -61,11 +62,7 @@ export function EnrollmentsTab({
   async function updateStatus(studentId: number, enrollment_status: EnrollmentStatus) {
     setBusyId(studentId);
     try {
-      await fetch(`/api/students/${studentId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enrollment_status }),
-      });
+      await apiUpdateStudent(studentId, { enrollment_status });
       await onRefresh();
     } finally {
       setBusyId(null);
@@ -75,11 +72,7 @@ export function EnrollmentsTab({
   async function updateBatch(studentId: number, batchId: string) {
     setBusyId(studentId);
     try {
-      await fetch(`/api/students/${studentId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batch_id: Number(batchId) }),
-      });
+      await apiUpdateStudent(studentId, { batch_id: Number(batchId) });
       await onRefresh();
     } finally {
       setBusyId(null);
@@ -90,7 +83,7 @@ export function EnrollmentsTab({
     if (!confirm(`Remove enrollment record for ${name}?`)) return;
     setBusyId(studentId);
     try {
-      await fetch(`/api/students/${studentId}`, { method: "DELETE" });
+      await apiDeleteStudent(studentId);
       if (selectedStudent?.id === studentId) setSelectedStudent(null);
       await onRefresh();
     } finally {

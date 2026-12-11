@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Calendar, Clock, MapPin, Plus, Trash2, Users } from "lucide-react";
 import type { Batch, Coach } from "@/lib/types";
 import { formatINR } from "@/lib/format";
+import { apiCreateBatch, apiDeleteBatch, apiUpdateBatch } from "@/lib/api";
 
 interface BatchesTabProps {
   batches: Batch[];
@@ -29,41 +30,31 @@ export function BatchesTab({ batches, coaches, onRefresh }: BatchesTabProps) {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await fetch("/api/batches", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          coach_id: form.coach_id ? Number(form.coach_id) : null,
-        }),
+      await apiCreateBatch({
+        ...form,
+        coach_id: form.coach_id ? Number(form.coach_id) : null,
       });
-      if (res.ok) {
-        setShowCreate(false);
-        setForm({
-          name: "",
-          age_group: "U-14",
-          min_age: 12,
-          max_age: 14,
-          schedule_days: "Mon, Wed, Fri",
-          time_slot: "5:00 PM - 6:15 PM",
-          field_location: "Chennai — Turf B (Velachery)",
-          capacity: 18,
-          monthly_fee: 3000,
-          coach_id: "",
-        });
-        await onRefresh();
-      }
+      setShowCreate(false);
+      setForm({
+        name: "",
+        age_group: "U-14",
+        min_age: 12,
+        max_age: 14,
+        schedule_days: "Mon, Wed, Fri",
+        time_slot: "5:00 PM - 6:15 PM",
+        field_location: "Chennai — Turf B (Velachery)",
+        capacity: 18,
+        monthly_fee: 3000,
+        coach_id: "",
+      });
+      await onRefresh();
     } finally {
       setSaving(false);
     }
   }
 
   async function updateBatchField(batchId: number, payload: Record<string, unknown>) {
-    await fetch(`/api/batches/${batchId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    await apiUpdateBatch(batchId, payload);
     await onRefresh();
   }
 
@@ -71,7 +62,7 @@ export function BatchesTab({ batches, coaches, onRefresh }: BatchesTabProps) {
     if (!confirm(`Delete batch "${batch.name}"? Enrolled students will remain unassigned.`)) {
       return;
     }
-    await fetch(`/api/batches/${batch.id}`, { method: "DELETE" });
+    await apiDeleteBatch(batch.id);
     await onRefresh();
   }
 

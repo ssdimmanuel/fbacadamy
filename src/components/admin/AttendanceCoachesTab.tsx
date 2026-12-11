@@ -10,6 +10,12 @@ import {
   UserPlus,
 } from "lucide-react";
 import type { AttendanceStatus, Batch, Coach } from "@/lib/types";
+import {
+  apiCreateCoach,
+  apiDeleteCoach,
+  apiGetAttendance,
+  apiSaveAttendance,
+} from "@/lib/api";
 
 interface RosterRow {
   student_id: number;
@@ -81,13 +87,9 @@ export function AttendanceCoachesTab({
     if (!batchId) return;
     setLoadingRoster(true);
     try {
-      const res = await fetch(
-        `/api/attendance?batchId=${encodeURIComponent(batchId)}&date=${encodeURIComponent(date)}`,
-        { cache: "no-store" }
-      );
-      const data = await res.json();
-      setRoster(data.roster ?? []);
-      setRecentSessions(data.recentSessions ?? []);
+      const data = await apiGetAttendance(Number(batchId), date);
+      setRoster(data.roster);
+      setRecentSessions(data.recentSessions);
     } finally {
       setLoadingRoster(false);
     }
@@ -104,25 +106,19 @@ export function AttendanceCoachesTab({
     setSavingAttendance(true);
     setSavedToast(false);
     try {
-      const res = await fetch("/api/attendance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          batchId: Number(selectedBatchId),
-          date: sessionDate,
-          records: roster.map((r) => ({
-            student_id: r.student_id,
-            status: r.status,
-            notes: r.notes,
-          })),
-        }),
-      });
-      if (res.ok) {
-        setSavedToast(true);
-        await loadAttendance(selectedBatchId, sessionDate);
-        await onRefresh();
-        setTimeout(() => setSavedToast(false), 3000);
-      }
+      await apiSaveAttendance(
+        Number(selectedBatchId),
+        sessionDate,
+        roster.map((r) => ({
+          student_id: r.student_id,
+          status: r.status,
+          notes: r.notes,
+        }))
+      );
+      setSavedToast(true);
+      await loadAttendance(selectedBatchId, sessionDate);
+      await onRefresh();
+      setTimeout(() => setSavedToast(false), 3000);
     } finally {
       setSavingAttendance(false);
     }
@@ -130,27 +126,21 @@ export function AttendanceCoachesTab({
 
   async function handleAddCoach(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/coaches", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(coachForm),
+    await apiCreateCoach(coachForm);
+    setShowAddCoach(false);
+    setCoachForm({
+      name: "",
+      email: "",
+      phone: "",
+      certification: "AIFF C / AFC B License",
+      specialty: "Youth Development",
     });
-    if (res.ok) {
-      setShowAddCoach(false);
-      setCoachForm({
-        name: "",
-        email: "",
-        phone: "",
-        certification: "UEFA B License",
-        specialty: "Youth Development",
-      });
-      await onRefresh();
-    }
+    await onRefresh();
   }
 
   async function handleDeleteCoach(coach: Coach) {
     if (!confirm(`Remove ${coach.name} from coaching staff?`)) return;
-    await fetch(`/api/coaches/${coach.id}`, { method: "DELETE" });
+    await apiDeleteCoach(coach.id);
     await onRefresh();
   }
 

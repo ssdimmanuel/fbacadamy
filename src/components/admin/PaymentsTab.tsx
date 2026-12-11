@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { CreditCard, Printer, Receipt, X } from "lucide-react";
 import type { Student } from "@/lib/types";
 import { formatINR } from "@/lib/format";
+import { apiUpdateStudent } from "@/lib/api";
 
 interface PaymentsTabProps {
   students: Student[];
@@ -47,15 +48,11 @@ export function PaymentsTab({ students, onRefresh }: PaymentsTabProps) {
     if (!payingStudent) return;
     setSaving(true);
     try {
-      await fetch(`/api/students/${payingStudent.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount_paid: Number(amountPaid),
-          payment_method: paymentMethod,
-          payment_reference: paymentRef,
-          paid_at: new Date().toISOString().slice(0, 10),
-        }),
+      await apiUpdateStudent(payingStudent.id, {
+        amount_paid: Number(amountPaid),
+        payment_method: paymentMethod,
+        payment_reference: paymentRef,
+        paid_at: new Date().toISOString().slice(0, 10),
       });
       setPayingStudent(null);
       await onRefresh();
