@@ -1,5 +1,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { calculateAge, generateEnrollmentCode, getDb } from "../src/lib/db.ts";
+import {
+  calculateAge,
+  generateEnrollmentCode,
+  getDb,
+  syncUpcomingSessions,
+} from "../src/lib/db.ts";
+import {
+  getDayName,
+  getWeekNumberFromToday,
+  toIsoDate,
+} from "../src/lib/sessions.ts";
 
 function sendJson(res: ServerResponse, status: number, data: unknown) {
   res.statusCode = status;
@@ -129,6 +139,8 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         String(status)
       );
 
+    syncUpcomingSessions(db, 28);
+
     const created = db
       .prepare(`
         SELECT b.*, c.name as coach_name, 0 as enrolled_count, 0 as waitlisted_count
@@ -184,6 +196,8 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         String(body.status ?? existing.status),
         batchId
       );
+
+      syncUpcomingSessions(db, 28);
 
       const updated = db
         .prepare(`
@@ -523,10 +537,98 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     return sendJson(res, 200, { saved: records.length, date, batchId });
   }
 
+  // /api/sessions
+  if (pathname === "/sessions" && method === "GET") {
+    syncUpcomingSessions(db, 28);
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const endDate = new Date(today);
+    endDate.setDate(today.getDate() + 27);
+
+    const rows = db
+      .prepare(`
+        SELECT
+          cs.id,
+          cs.batch_id,
+          b.name as batch_name,
+          b.age_group as age_group,
+          COALESCE(c.name, bc.name) as coach_name,
+          cs.field_location,
+          cs.time_slot,
+          cs.session_date,
+          cs.status,
+          cs.cancel_reason,
+          cs.cancelled_at
+        FROM coaching_sessions cs
+        JOIN batches b ON cs.batch_id = b.id
+        LEFT JOIN coaches c ON cs.coach_id = c.id
+        LEFT JOIN coaches bc ON b.coach_id = bc.id
+        WHERE cs.session_date >= ? AND cs.session_date <= ?
+        ORDER BY cs.session_date ASC, cs.time_slot ASC, b.min_age ASC
+      `)
+      .all(toIsoDate(today), toIsoDate(endDate)) as Array<{
+        id: number;
+        batch_id: number;
+        batch_name: string;
+        age_group: string;
+        coach_name: string | null;
+        field_location: string;
+        time_slot: string;
+        session_date: string;
+        status: "Scheduled" | "Cancelled";
+        cancel_reason: string;
+        cancelled_at: string;
+      }>;
+
+    const sessions = rows.map((row) => ({
+      ...row,
+      key: `${row.batch_id}::${row.session_date}`,
+      day_name: getDayName(row.session_date),
+      week_number: getWeekNumberFromToday(row.session_date),
+    }));
+
+    return sendJson(res, 200, { sessions });
+  }
+
+  if (pathname === "/sessions" && method === "POST") {
+    const body = await readJsonBody(req);
+    const { batch_id, session_date, time_slot, field_location } = body;
+    if (!batch_id || !session_date) {
+      return sendJson(res, 400, { error: "Batch and session date are required." });
+    }
+    const batch = db
+      .prepare("SELECT id, time_slot, field_location, coach_id FROM batches WHERE id = ?")
+      .get(Number(batch_id)) as
+      | { id: number; time_slot: string; field_location: string; coach_id: number | null }
+      | undefined;
+    if (!batch) return sendJson(res, 404, { error: "Batch not found." });
+
+    db.prepare(`
+      INSERT INTO coaching_sessions (batch_id, session_date, time_slot, field_location, coach_id, status)
+      VALUES (?, ?, ?, ?, ?, 'Scheduled')
+      ON CONFLICT(batch_id, session_date)
+      DO UPDATE SET time_slot = excluded.time_slot, field_location = excluded.field_location, status = 'Scheduled', cancel_reason = '', cancelled_at = ''
+    `).run(
+      batch.id,
+      String(session_date),
+      String(time_slot || batch.time_slot),
+      String(field_location || batch.field_location),
+      batch.coach_id
+    );
+
+    return sendJson(res, 201, { created: true });
+  }
+
+  if (pathname === "/sessions/sync" && method === "POST") {
+    const added = syncUpcomingSessions(db, 28);
+    return sendJson(res, 200, { added });
+  }
+
   // /api/sessions/cancellations
   if (pathname === "/sessions/cancellations" && method === "GET") {
     const cancellations = db
-      .prepare("SELECT * FROM session_cancellations ORDER BY session_date ASC")
+      .prepare("SELECT batch_id, session_date, cancel_reason, cancelled_at FROM coaching_sessions WHERE status = 'Cancelled' ORDER BY session_date ASC")
       .all();
     return sendJson(res, 200, { cancellations });
   }
@@ -538,15 +640,28 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       return sendJson(res, 400, { error: "Batch, session date, and cancellation reason are required." });
     }
 
+    const batch = db
+      .prepare("SELECT time_slot, field_location, coach_id FROM batches WHERE id = ?")
+      .get(Number(batch_id)) as
+      | { time_slot: string; field_location: string; coach_id: number | null }
+      | undefined;
+
     db.prepare(`
-      INSERT INTO session_cancellations (batch_id, session_date, cancel_reason, cancelled_at)
-      VALUES (?, ?, ?, datetime('now'))
+      INSERT INTO coaching_sessions (batch_id, session_date, time_slot, field_location, coach_id, status, cancel_reason, cancelled_at)
+      VALUES (?, ?, ?, ?, ?, 'Cancelled', ?, datetime('now'))
       ON CONFLICT(batch_id, session_date)
-      DO UPDATE SET cancel_reason = excluded.cancel_reason, cancelled_at = datetime('now')
-    `).run(Number(batch_id), String(session_date), String(cancel_reason).trim());
+      DO UPDATE SET status = 'Cancelled', cancel_reason = excluded.cancel_reason, cancelled_at = datetime('now')
+    `).run(
+      Number(batch_id),
+      String(session_date),
+      batch?.time_slot ?? "",
+      batch?.field_location ?? "",
+      batch?.coach_id ?? null,
+      String(cancel_reason).trim()
+    );
 
     const cancellation = db
-      .prepare("SELECT * FROM session_cancellations WHERE batch_id = ? AND session_date = ?")
+      .prepare("SELECT * FROM coaching_sessions WHERE batch_id = ? AND session_date = ?")
       .get(Number(batch_id), String(session_date));
     return sendJson(res, 200, { cancellation });
   }
@@ -557,6 +672,11 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     if (!batch_id || !session_date) {
       return sendJson(res, 400, { error: "Batch and session date are required." });
     }
+    db.prepare(`
+      UPDATE coaching_sessions
+      SET status = 'Scheduled', cancel_reason = '', cancelled_at = ''
+      WHERE batch_id = ? AND session_date = ?
+    `).run(Number(batch_id), String(session_date));
     db.prepare("DELETE FROM session_cancellations WHERE batch_id = ? AND session_date = ?").run(
       Number(batch_id),
       String(session_date)

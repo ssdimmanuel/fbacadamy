@@ -6,17 +6,23 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  Plus,
+  RefreshCw,
   RotateCcw,
   User,
   X,
 } from "lucide-react";
-import type { Batch, SessionCancellation, UpcomingSession } from "@/lib/types";
-import { generateUpcomingSessions } from "@/lib/sessions";
-import { apiCancelSession, apiRestoreSession } from "@/lib/api";
+import type { Batch, UpcomingSession } from "@/lib/types";
+import {
+  apiCancelSession,
+  apiCreateSession,
+  apiRestoreSession,
+  apiSyncSessions,
+} from "@/lib/api";
 
 interface SessionsTabProps {
   batches: Batch[];
-  cancellations: SessionCancellation[];
+  sessions: UpcomingSession[];
   onRefresh: () => Promise<void>;
 }
 
@@ -40,7 +46,7 @@ function formatDisplayDate(isoDate: string): string {
 
 export function SessionsTab({
   batches,
-  cancellations,
+  sessions,
   onRefresh,
 }: SessionsTabProps) {
   const [batchFilter, setBatchFilter] = useState("all");
@@ -48,26 +54,30 @@ export function SessionsTab({
   const [cancellingSession, setCancellingSession] = useState<UpcomingSession | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const allSessions = useMemo(
-    () => generateUpcomingSessions(batches, cancellations, 28),
-    [batches, cancellations]
-  );
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [newSession, setNewSession] = useState({
+    batch_id: batches[0] ? String(batches[0].id) : "",
+    session_date: new Date().toISOString().slice(0, 10),
+    time_slot: "",
+    field_location: "",
+  });
 
   const filteredSessions = useMemo(() => {
-    return allSessions.filter((s) => {
+    return sessions.filter((s) => {
       if (batchFilter !== "all" && String(s.batch_id) !== batchFilter) return false;
       if (statusFilter !== "all" && s.status !== statusFilter) return false;
       return true;
     });
-  }, [allSessions, batchFilter, statusFilter]);
+  }, [sessions, batchFilter, statusFilter]);
 
   const counts = useMemo(() => {
-    const total = allSessions.length;
-    const cancelled = allSessions.filter((s) => s.status === "Cancelled").length;
+    const total = sessions.length;
+    const cancelled = sessions.filter((s) => s.status === "Cancelled").length;
     return { total, scheduled: total - cancelled, cancelled };
-  }, [allSessions]);
+  }, [sessions]);
 
   const groupedByWeek = useMemo(() => {
     const groups = new Map<number, UpcomingSession[]>();
@@ -112,6 +122,41 @@ export function SessionsTab({
     }
   }
 
+  async function handleSyncFromSchedules() {
+    setSyncing(true);
+    try {
+      await apiSyncSessions();
+      await onRefresh();
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleAddSession(e: React.FormEvent) {
+    e.preventDefault();
+    const batchId = Number(newSession.batch_id || batches[0]?.id);
+    if (!batchId || !newSession.session_date) return;
+    setSubmitting(true);
+    try {
+      await apiCreateSession({
+        batch_id: batchId,
+        session_date: newSession.session_date,
+        time_slot: newSession.time_slot || undefined,
+        field_location: newSession.field_location || undefined,
+      });
+      setShowAddModal(false);
+      setNewSession({
+        batch_id: batches[0] ? String(batches[0].id) : "",
+        session_date: new Date().toISOString().slice(0, 10),
+        time_slot: "",
+        field_location: "",
+      });
+      await onRefresh();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       {/* Header + Summary Stats */}
@@ -142,7 +187,7 @@ export function SessionsTab({
         </div>
       </div>
 
-      {/* Filters */}
+      {/* Filters & Actions */}
       <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
           <CalendarClock className="h-4 w-4 text-emerald-600" />
@@ -179,9 +224,31 @@ export function SessionsTab({
           ))}
         </div>
 
-        <span className="ml-auto text-xs font-semibold text-slate-500">
-          Showing {filteredSessions.length} sessions
-        </span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={handleSyncFromSchedules}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+            Sync from Schedules
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setNewSession((prev) => ({
+                ...prev,
+                batch_id: prev.batch_id || (batches[0] ? String(batches[0].id) : ""),
+              }));
+              setShowAddModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Session
+          </button>
+        </div>
       </div>
 
       {/* Sessions Grouped by Week */}
@@ -407,6 +474,118 @@ export function SessionsTab({
                 className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
               >
                 {submitting ? "Cancelling..." : "Confirm Cancellation"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Extra Session Modal */}
+      {showAddModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleAddSession}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Add Extra / Makeup Session
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Schedule an additional coaching session for any batch.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Batch *
+                </label>
+                <select
+                  required
+                  value={newSession.batch_id}
+                  onChange={(e) =>
+                    setNewSession({ ...newSession, batch_id: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  {batches.map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.age_group} — {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Session Date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={newSession.session_date}
+                  onChange={(e) =>
+                    setNewSession({ ...newSession, session_date: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Time Slot (Optional — defaults to batch time)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g., 6:30 AM - 8:00 AM"
+                  value={newSession.time_slot}
+                  onChange={(e) =>
+                    setNewSession({ ...newSession, time_slot: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Ground / Pitch (Optional — defaults to batch ground)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g., Chennai — Turf A (Adyar)"
+                  value={newSession.field_location}
+                  onChange={(e) =>
+                    setNewSession({ ...newSession, field_location: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {submitting ? "Adding..." : "Add Session"}
               </button>
             </div>
           </form>

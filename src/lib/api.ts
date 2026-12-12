@@ -7,7 +7,14 @@ import type {
   PaymentStatus,
   SessionCancellation,
   Student,
+  UpcomingSession,
 } from "./types";
+import {
+  getDayName,
+  getWeekNumberFromToday,
+  parseScheduleDays,
+  toIsoDate,
+} from "./sessions";
 
 const STORAGE_KEY = "pitchside_academy_store_v1";
 
@@ -20,12 +27,24 @@ interface LocalAttendanceRow {
   recorded_at: string;
 }
 
+interface LocalCoachingSession {
+  batch_id: number;
+  session_date: string;
+  time_slot: string;
+  field_location: string;
+  coach_id: number | null;
+  status: "Scheduled" | "Cancelled";
+  cancel_reason: string;
+  cancelled_at: string;
+}
+
 interface LocalStore {
   coaches: Coach[];
   batches: Batch[];
   students: Student[];
   attendance: LocalAttendanceRow[];
   session_cancellations?: SessionCancellation[];
+  coaching_sessions?: LocalCoachingSession[];
 }
 
 function getToday(): string {
@@ -559,6 +578,142 @@ export async function apiGetSessionCancellations(): Promise<SessionCancellation[
   return store.session_cancellations ?? [];
 }
 
+function syncLocalSessions(store: LocalStore, daysAhead = 28): number {
+  const list = store.coaching_sessions ?? [];
+  const existing = new Set(list.map((s) => `${s.batch_id}::${s.session_date}`));
+  const cancelMap = new Map(
+    (store.session_cancellations ?? []).map((c) => [`${c.batch_id}::${c.session_date}`, c])
+  );
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  let added = 0;
+
+  for (const batch of store.batches.filter((b) => b.status !== "Closed")) {
+    const days = parseScheduleDays(batch.schedule_days);
+    for (let offset = 0; offset < daysAhead; offset++) {
+      const current = new Date(today);
+      current.setDate(today.getDate() + offset);
+      if (!days.has(current.getDay())) continue;
+      const isoDate = toIsoDate(current);
+      const key = `${batch.id}::${isoDate}`;
+      if (existing.has(key)) continue;
+
+      const legacyCancel = cancelMap.get(key);
+      list.push({
+        batch_id: batch.id,
+        session_date: isoDate,
+        time_slot: batch.time_slot,
+        field_location: batch.field_location,
+        coach_id: batch.coach_id,
+        status: legacyCancel ? "Cancelled" : "Scheduled",
+        cancel_reason: legacyCancel?.cancel_reason ?? "",
+        cancelled_at: legacyCancel?.cancelled_at ?? "",
+      });
+      existing.add(key);
+      added++;
+    }
+  }
+
+  store.coaching_sessions = list;
+  return added;
+}
+
+export async function apiGetSessions(): Promise<UpcomingSession[]> {
+  const remote = await tryServerJson<{ sessions: UpcomingSession[] }>("/api/sessions");
+  if (remote.ok) return remote.data.sessions ?? [];
+
+  const store = readStore();
+  const added = syncLocalSessions(store, 28);
+  if (added > 0) writeStore(store);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const startIso = toIsoDate(today);
+  const endDate = new Date(today);
+  endDate.setDate(today.getDate() + 27);
+  const endIso = toIsoDate(endDate);
+
+  const batchMap = new Map(store.batches.map((b) => [b.id, b]));
+  const coachMap = new Map(store.coaches.map((c) => [c.id, c.name]));
+
+  return (store.coaching_sessions ?? [])
+    .filter((s) => s.session_date >= startIso && s.session_date <= endIso && batchMap.has(s.batch_id))
+    .sort(
+      (a, b) =>
+        a.session_date.localeCompare(b.session_date) ||
+        a.time_slot.localeCompare(b.time_slot)
+    )
+    .map((s) => {
+      const batch = batchMap.get(s.batch_id)!;
+      const coachId = s.coach_id ?? batch.coach_id;
+      return {
+        key: `${s.batch_id}::${s.session_date}`,
+        batch_id: s.batch_id,
+        batch_name: batch.name,
+        age_group: batch.age_group,
+        coach_name: coachId ? coachMap.get(coachId) ?? null : null,
+        field_location: s.field_location || batch.field_location,
+        time_slot: s.time_slot || batch.time_slot,
+        session_date: s.session_date,
+        day_name: getDayName(s.session_date),
+        week_number: getWeekNumberFromToday(s.session_date),
+        status: s.status,
+        cancel_reason: s.cancel_reason || undefined,
+        cancelled_at: s.cancelled_at || undefined,
+      };
+    });
+}
+
+export async function apiSyncSessions(): Promise<{ added: number }> {
+  const remote = await tryServerJson<{ added: number }>("/api/sessions/sync", {
+    method: "POST",
+  });
+  if (remote.ok) return remote.data;
+
+  const store = readStore();
+  const added = syncLocalSessions(store, 28);
+  writeStore(store);
+  return { added };
+}
+
+export async function apiCreateSession(payload: {
+  batch_id: number;
+  session_date: string;
+  time_slot?: string;
+  field_location?: string;
+}): Promise<void> {
+  const remote = await tryServerJson("/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (remote.ok) return;
+  if (remote.serverError) throw new Error(remote.serverError);
+
+  const store = readStore();
+  const batch = store.batches.find((b) => b.id === payload.batch_id);
+  if (!batch) throw new Error("Batch not found.");
+  const list = store.coaching_sessions ?? [];
+  const idx = list.findIndex(
+    (s) => s.batch_id === payload.batch_id && s.session_date === payload.session_date
+  );
+  const entry: LocalCoachingSession = {
+    batch_id: batch.id,
+    session_date: payload.session_date,
+    time_slot: payload.time_slot || batch.time_slot,
+    field_location: payload.field_location || batch.field_location,
+    coach_id: batch.coach_id,
+    status: "Scheduled",
+    cancel_reason: "",
+    cancelled_at: "",
+  };
+  if (idx >= 0) list[idx] = entry;
+  else list.push(entry);
+  store.coaching_sessions = list;
+  writeStore(store);
+}
+
 export async function apiCancelSession(
   batchId: number,
   sessionDate: string,
@@ -577,19 +732,13 @@ export async function apiCancelSession(
   if (remote.serverError) throw new Error(remote.serverError);
 
   const store = readStore();
-  const list = store.session_cancellations ?? [];
-  const idx = list.findIndex(
-    (c) => c.batch_id === batchId && c.session_date === sessionDate
+  syncLocalSessions(store, 28);
+  const now = new Date().toISOString();
+  store.coaching_sessions = (store.coaching_sessions ?? []).map((s) =>
+    s.batch_id === batchId && s.session_date === sessionDate
+      ? { ...s, status: "Cancelled", cancel_reason: cancelReason.trim(), cancelled_at: now }
+      : s
   );
-  const record: SessionCancellation = {
-    batch_id: batchId,
-    session_date: sessionDate,
-    cancel_reason: cancelReason.trim(),
-    cancelled_at: new Date().toISOString(),
-  };
-  if (idx >= 0) list[idx] = record;
-  else list.push(record);
-  store.session_cancellations = list;
   writeStore(store);
 }
 
@@ -606,6 +755,11 @@ export async function apiRestoreSession(
   if (remote.serverError) throw new Error(remote.serverError);
 
   const store = readStore();
+  store.coaching_sessions = (store.coaching_sessions ?? []).map((s) =>
+    s.batch_id === batchId && s.session_date === sessionDate
+      ? { ...s, status: "Scheduled", cancel_reason: "", cancelled_at: "" }
+      : s
+  );
   store.session_cancellations = (store.session_cancellations ?? []).filter(
     (c) => !(c.batch_id === batchId && c.session_date === sessionDate)
   );

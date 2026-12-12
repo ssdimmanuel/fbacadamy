@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { parseScheduleDays, toIsoDate } from "./sessions.ts";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = path.join(DATA_DIR, "academy.db");
@@ -85,12 +86,91 @@ function initializeDatabase(db: DatabaseSync) {
       cancelled_at TEXT DEFAULT (datetime('now')),
       UNIQUE(batch_id, session_date)
     );
+
+    CREATE TABLE IF NOT EXISTS coaching_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+      session_date TEXT NOT NULL,
+      time_slot TEXT NOT NULL,
+      field_location TEXT NOT NULL,
+      coach_id INTEGER REFERENCES coaches(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'Scheduled',
+      cancel_reason TEXT DEFAULT '',
+      cancelled_at TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(batch_id, session_date)
+    );
   `);
 
   const coachCount = db.prepare("SELECT COUNT(*) as count FROM coaches").get() as { count: number };
   if (coachCount.count === 0) {
     seedInitialData(db);
   }
+  syncUpcomingSessions(db, 28);
+}
+
+export function syncUpcomingSessions(db: DatabaseSync, daysAhead = 28): number {
+  const batches = db
+    .prepare("SELECT id, schedule_days, time_slot, field_location, coach_id FROM batches WHERE status != 'Closed'")
+    .all() as Array<{
+      id: number;
+      schedule_days: string;
+      time_slot: string;
+      field_location: string;
+      coach_id: number | null;
+    }>;
+
+  const insertSession = db.prepare(`
+    INSERT INTO coaching_sessions (batch_id, session_date, time_slot, field_location, coach_id, status)
+    VALUES (?, ?, ?, ?, ?, 'Scheduled')
+    ON CONFLICT(batch_id, session_date) DO NOTHING
+  `);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  let inserted = 0;
+
+  for (const batch of batches) {
+    const days = parseScheduleDays(batch.schedule_days);
+    for (let offset = 0; offset < daysAhead; offset++) {
+      const current = new Date(today);
+      current.setDate(today.getDate() + offset);
+      if (!days.has(current.getDay())) continue;
+      const isoDate = toIsoDate(current);
+      const res = insertSession.run(
+        batch.id,
+        isoDate,
+        batch.time_slot,
+        batch.field_location,
+        batch.coach_id
+      );
+      inserted += Number(res.changes ?? 0);
+    }
+  }
+
+  // Migrate any legacy session_cancellations into coaching_sessions
+  db.exec(`
+    UPDATE coaching_sessions
+    SET status = 'Cancelled',
+        cancel_reason = (
+          SELECT sc.cancel_reason FROM session_cancellations sc
+          WHERE sc.batch_id = coaching_sessions.batch_id
+            AND sc.session_date = coaching_sessions.session_date
+        ),
+        cancelled_at = (
+          SELECT sc.cancelled_at FROM session_cancellations sc
+          WHERE sc.batch_id = coaching_sessions.batch_id
+            AND sc.session_date = coaching_sessions.session_date
+        )
+    WHERE status = 'Scheduled'
+      AND EXISTS (
+        SELECT 1 FROM session_cancellations sc
+        WHERE sc.batch_id = coaching_sessions.batch_id
+          AND sc.session_date = coaching_sessions.session_date
+      );
+  `);
+
+  return inserted;
 }
 
 function seedInitialData(db: DatabaseSync) {

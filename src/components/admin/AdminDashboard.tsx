@@ -12,15 +12,15 @@ import type {
   Batch,
   Coach,
   DashboardSummary,
-  SessionCancellation,
   Student,
+  UpcomingSession,
 } from "@/lib/types";
 import { formatINR } from "@/lib/format";
 import {
   apiGetBatches,
   apiGetCoaches,
   apiGetDashboard,
-  apiGetSessionCancellations,
+  apiGetSessions,
   apiGetStudents,
 } from "@/lib/api";
 import { EnrollmentsTab } from "./EnrollmentsTab";
@@ -37,25 +37,25 @@ export function AdminDashboard() {
   const [students, setStudents] = useState<Student[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [coaches, setCoaches] = useState<Coach[]>([]);
-  const [cancellations, setCancellations] = useState<SessionCancellation[]>([]);
+  const [sessions, setSessions] = useState<UpcomingSession[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashData, studData, batchData, coachData, cancelData] = await Promise.all([
+      const [dashData, studData, batchData, coachData, sessionData] = await Promise.all([
         apiGetDashboard(),
         apiGetStudents(),
         apiGetBatches(),
         apiGetCoaches(),
-        apiGetSessionCancellations(),
+        apiGetSessions(),
       ]);
 
       setSummary(dashData);
       setStudents(studData);
       setBatches(batchData);
       setCoaches(coachData);
-      setCancellations(cancelData);
+      setSessions(sessionData);
     } finally {
       setLoading(false);
     }
@@ -81,7 +81,7 @@ export function AdminDashboard() {
       id: "sessions",
       label: "Upcoming Sessions (4 Weeks)",
       icon: <CalendarClock className="h-4 w-4" />,
-      badge: cancellations.length || undefined,
+      badge: sessions.length || undefined,
     },
     {
       id: "payments",
@@ -225,7 +225,7 @@ export function AdminDashboard() {
         {activeTab === "sessions" && (
           <SessionsTab
             batches={batches}
-            cancellations={cancellations}
+            sessions={sessions}
             onRefresh={loadAll}
           />
         )}
