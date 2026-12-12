@@ -523,5 +523,46 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     return sendJson(res, 200, { saved: records.length, date, batchId });
   }
 
+  // /api/sessions/cancellations
+  if (pathname === "/sessions/cancellations" && method === "GET") {
+    const cancellations = db
+      .prepare("SELECT * FROM session_cancellations ORDER BY session_date ASC")
+      .all();
+    return sendJson(res, 200, { cancellations });
+  }
+
+  if (pathname === "/sessions/cancel" && method === "POST") {
+    const body = await readJsonBody(req);
+    const { batch_id, session_date, cancel_reason } = body;
+    if (!batch_id || !session_date || !String(cancel_reason || "").trim()) {
+      return sendJson(res, 400, { error: "Batch, session date, and cancellation reason are required." });
+    }
+
+    db.prepare(`
+      INSERT INTO session_cancellations (batch_id, session_date, cancel_reason, cancelled_at)
+      VALUES (?, ?, ?, datetime('now'))
+      ON CONFLICT(batch_id, session_date)
+      DO UPDATE SET cancel_reason = excluded.cancel_reason, cancelled_at = datetime('now')
+    `).run(Number(batch_id), String(session_date), String(cancel_reason).trim());
+
+    const cancellation = db
+      .prepare("SELECT * FROM session_cancellations WHERE batch_id = ? AND session_date = ?")
+      .get(Number(batch_id), String(session_date));
+    return sendJson(res, 200, { cancellation });
+  }
+
+  if (pathname === "/sessions/restore" && method === "POST") {
+    const body = await readJsonBody(req);
+    const { batch_id, session_date } = body;
+    if (!batch_id || !session_date) {
+      return sendJson(res, 400, { error: "Batch and session date are required." });
+    }
+    db.prepare("DELETE FROM session_cancellations WHERE batch_id = ? AND session_date = ?").run(
+      Number(batch_id),
+      String(session_date)
+    );
+    return sendJson(res, 200, { restored: true });
+  }
+
   return sendJson(res, 404, { error: `Unknown API route: ${method} /api${pathname}` });
 }

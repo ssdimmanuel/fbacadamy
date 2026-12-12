@@ -72,6 +72,30 @@ export interface AttendanceRecord {
   recorded_at?: string;
 }
 
+export interface SessionCancellation {
+  id?: number;
+  batch_id: number;
+  session_date: string;
+  cancel_reason: string;
+  cancelled_at: string;
+}
+
+export interface UpcomingSession {
+  key: string;
+  batch_id: number;
+  batch_name: string;
+  age_group: string;
+  coach_name: string | null;
+  field_location: string;
+  time_slot: string;
+  session_date: string;
+  day_name: string;
+  week_number: number;
+  status: "Scheduled" | "Cancelled";
+  cancel_reason?: string;
+  cancelled_at?: string;
+}
+
 export interface DashboardSummary {
   totalStudents: number;
   approvedStudents: number;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  CalendarClock,
   CalendarDays,
   ClipboardCheck,
   CreditCard,
@@ -7,20 +8,28 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import type { Batch, Coach, DashboardSummary, Student } from "@/lib/types";
+import type {
+  Batch,
+  Coach,
+  DashboardSummary,
+  SessionCancellation,
+  Student,
+} from "@/lib/types";
 import { formatINR } from "@/lib/format";
 import {
   apiGetBatches,
   apiGetCoaches,
   apiGetDashboard,
+  apiGetSessionCancellations,
   apiGetStudents,
 } from "@/lib/api";
 import { EnrollmentsTab } from "./EnrollmentsTab";
 import { BatchesTab } from "./BatchesTab";
+import { SessionsTab } from "./SessionsTab";
 import { PaymentsTab } from "./PaymentsTab";
 import { AttendanceCoachesTab } from "./AttendanceCoachesTab";
 
-type TabId = "enrollments" | "batches" | "payments" | "attendance";
+type TabId = "enrollments" | "batches" | "sessions" | "payments" | "attendance";
 
 export function AdminDashboard() {
   const [activeTab, setActiveTab] = useState<TabId>("enrollments");
@@ -28,22 +37,25 @@ export function AdminDashboard() {
   const [students, setStudents] = useState<Student[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [coaches, setCoaches] = useState<Coach[]>([]);
+  const [cancellations, setCancellations] = useState<SessionCancellation[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashData, studData, batchData, coachData] = await Promise.all([
+      const [dashData, studData, batchData, coachData, cancelData] = await Promise.all([
         apiGetDashboard(),
         apiGetStudents(),
         apiGetBatches(),
         apiGetCoaches(),
+        apiGetSessionCancellations(),
       ]);
 
       setSummary(dashData);
       setStudents(studData);
       setBatches(batchData);
       setCoaches(coachData);
+      setCancellations(cancelData);
     } finally {
       setLoading(false);
     }
@@ -64,6 +76,12 @@ export function AdminDashboard() {
       id: "batches",
       label: "Batches & Schedules",
       icon: <CalendarDays className="h-4 w-4" />,
+    },
+    {
+      id: "sessions",
+      label: "Upcoming Sessions (4 Weeks)",
+      icon: <CalendarClock className="h-4 w-4" />,
+      badge: cancellations.length || undefined,
     },
     {
       id: "payments",
@@ -203,6 +221,13 @@ export function AdminDashboard() {
         )}
         {activeTab === "batches" && (
           <BatchesTab batches={batches} coaches={coaches} onRefresh={loadAll} />
+        )}
+        {activeTab === "sessions" && (
+          <SessionsTab
+            batches={batches}
+            cancellations={cancellations}
+            onRefresh={loadAll}
+          />
         )}
         {activeTab === "payments" && (
           <PaymentsTab students={students} onRefresh={loadAll} />

@@ -76,6 +76,15 @@ function initializeDatabase(db: DatabaseSync) {
       recorded_at TEXT DEFAULT (datetime('now')),
       UNIQUE(batch_id, student_id, session_date)
     );
+
+    CREATE TABLE IF NOT EXISTS session_cancellations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+      session_date TEXT NOT NULL,
+      cancel_reason TEXT NOT NULL,
+      cancelled_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(batch_id, session_date)
+    );
   `);
 
   const coachCount = db.prepare("SELECT COUNT(*) as count FROM coaches").get() as { count: number };

@@ -5,6 +5,7 @@ import type {
   DashboardSummary,
   EnrollmentStatus,
   PaymentStatus,
+  SessionCancellation,
   Student,
 } from "./types";
 
@@ -24,6 +25,7 @@ interface LocalStore {
   batches: Batch[];
   students: Student[];
   attendance: LocalAttendanceRow[];
+  session_cancellations?: SessionCancellation[];
 }
 
 function getToday(): string {
@@ -78,7 +80,7 @@ function createSeedStore(): LocalStore {
     { batch_id: 5, student_id: 7, session_date: today, status: "Present", notes: "Sharp shot-stopping session", recorded_at: now },
   ];
 
-  return { coaches, batches, students, attendance };
+  return { coaches, batches, students, attendance, session_cancellations: [] };
 }
 
 function readStore(): LocalStore {
@@ -545,5 +547,67 @@ export async function apiSaveAttendance(
     if (idx >= 0) store.attendance[idx] = row;
     else store.attendance.push(row);
   }
+  writeStore(store);
+}
+
+export async function apiGetSessionCancellations(): Promise<SessionCancellation[]> {
+  const remote = await tryServerJson<{ cancellations: SessionCancellation[] }>(
+    "/api/sessions/cancellations"
+  );
+  if (remote.ok) return remote.data.cancellations ?? [];
+  const store = readStore();
+  return store.session_cancellations ?? [];
+}
+
+export async function apiCancelSession(
+  batchId: number,
+  sessionDate: string,
+  cancelReason: string
+): Promise<void> {
+  const remote = await tryServerJson("/api/sessions/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      batch_id: batchId,
+      session_date: sessionDate,
+      cancel_reason: cancelReason,
+    }),
+  });
+  if (remote.ok) return;
+  if (remote.serverError) throw new Error(remote.serverError);
+
+  const store = readStore();
+  const list = store.session_cancellations ?? [];
+  const idx = list.findIndex(
+    (c) => c.batch_id === batchId && c.session_date === sessionDate
+  );
+  const record: SessionCancellation = {
+    batch_id: batchId,
+    session_date: sessionDate,
+    cancel_reason: cancelReason.trim(),
+    cancelled_at: new Date().toISOString(),
+  };
+  if (idx >= 0) list[idx] = record;
+  else list.push(record);
+  store.session_cancellations = list;
+  writeStore(store);
+}
+
+export async function apiRestoreSession(
+  batchId: number,
+  sessionDate: string
+): Promise<void> {
+  const remote = await tryServerJson("/api/sessions/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ batch_id: batchId, session_date: sessionDate }),
+  });
+  if (remote.ok) return;
+  if (remote.serverError) throw new Error(remote.serverError);
+
+  const store = readStore();
+  store.session_cancellations = (store.session_cancellations ?? []).filter(
+    (c) => !(c.batch_id === batchId && c.session_date === sessionDate)
+  );
   writeStore(store);
 }
